@@ -105,7 +105,8 @@ publish
 publish
   .command('weitoutiao')
   .description('发布微头条')
-  .requiredOption('--content <content>', '微头条内容')
+  .option('--content <content>', '微头条内容（与 --content-file 二选一）')
+  .option('--content-file <path>', '从 UTF-8 文本文件读取微头条内容（推荐，避免 Shell 引号/换行转义问题）')
   .option('--images <paths>', '图片路径，逗号分隔')
   .option('--topic <topic>', '话题名称（不含 #）')
   .option('--first-publish', '勾选"头条首发"')

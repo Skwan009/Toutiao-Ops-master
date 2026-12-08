@@ -76,7 +76,7 @@ toutiao-ops auth list
 | `toutiao-ops auth list` | 列出所有已保存的账号 |
 | `toutiao-ops publish article --title "..." --content "..."` | 发布文章（默认 Markdown 富文本排版，支持 --format / --content-file / --cover-mode 等） |
 | `toutiao-ops publish video --title "..." --file "path"` | 发布视频（支持 --topic / --cover / --gen-article / --visibility 等） |
-| `toutiao-ops publish weitoutiao --content "..."` | 发布微头条（支持 --images / --topic / --first-publish / --declaration 等） |
+| `toutiao-ops publish weitoutiao --content-file "<稿>"` | 发布微头条（推荐 `--content-file`，仍兼容 `--content`；支持 --images / --topic / --first-publish / --declaration 等） |
 | `toutiao-ops content list` | 查看作品列表（已发布 + 全部类型，支持 --limit） |
 | `toutiao-ops comment list` | 查看评论列表（支持 --with-replies 获取子评论） |
 | `toutiao-ops comment reply --comment-id "..." --content "..."` | 回复评论（支持 ID / 内容片段 / 序号定位） |
@@ -95,3 +95,20 @@ toutiao-ops auth list
 
 - `--account <name>`：指定账号（默认 default），加在 `toutiao-ops` 后、子命令前
 - `--headless`：无头模式运行（默认有头模式）
+
+## 半自动运营全套件扩展层（Suite Extensions）
+
+除核心 `cli/` 外，本仓库内置了完整的日常半自动运营配套层（所有路径统一收敛于 `config.example.json` → 复制为本地 `config.json`）：
+
+- **数据、素材与发前校验脚本（`scripts/`）**：
+  - `node scripts/lint-draft.mjs <稿件.txt> [--json]` — 发前静态红线校验（字数/顿号/全角引号/首句/话题双挂/禁词）
+  - `node scripts/toutiao-fetch-all.mjs <账号>` — 拉取账号全量作品 JSON 快照
+  - `node scripts/analyze-works.mjs <账号|快照路径> [--json]` — 全量作品自动诊断（时均展现、近 12 篇弹性死线、vl + reviewInfo.status=3 三态判定、封面 `staggerFeedCover[0].url` 判图）
+  - `node scripts/toutiao-check-draft.mjs <账号> [关键词]` — 草稿箱归零与叠稿重复检测
+  - `node scripts/shot-page.mjs` / `scripts/grab-article-img.mjs` / `python scripts/fetch_material.py` — 官方公示页截图与新闻实拍配图抓取
+- **运营纪律与判定规则（`ops-rules/`）**：
+  - `ops-rules/发布与核验铁律.md`、`ops-rules/账号状态判定.md`、`ops-rules/选题与排重.md`、`ops-rules/配图规范.md`
+- **去 AI 味写作引擎（`writing/deai-promax/`）**：
+  - 内嵌朱雀五维逆向规范与零依赖 Python 启发式自检脚本 `writing/deai-promax/scripts/zhuque_heuristic_check.py`
+- **台账初始化模板（`templates/`）**：
+  - `templates/排重表.template.md`、`templates/配图使用台账.template.md`（复制到本地 `ledgers/` 目录使用）

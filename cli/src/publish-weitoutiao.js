@@ -1,3 +1,4 @@
+import { readFileSync } from 'fs';
 import { launchBrowser, closeBrowser, sleep, waitForStable, dismissOverlays } from './browser.js';
 import { ensureLoggedIn } from './auth-guard.js';
 
@@ -8,9 +9,28 @@ const SELECT_ALL = process.platform === 'darwin' ? 'Meta+a' : 'Control+a';
 const LINE_END = process.platform === 'darwin' ? 'Meta+End' : 'Control+End';
 
 /**
+ * 解析微头条正文：支持 --content 或 --content-file（自动去 BOM、统一换行、去首尾多余空行）。
+ */
+function resolveWeitoutiaoContent(opts) {
+  let raw = opts.content;
+  if (opts.contentFile) {
+    raw = readFileSync(opts.contentFile, 'utf8')
+      .replace(/^\uFEFF/, '')
+      .replace(/\r\n/g, '\n')
+      .replace(/^\n+/, '')
+      .trimEnd();
+  }
+  if (!raw || !String(raw).trim()) {
+    throw new Error('必须提供 --content 或 --content-file，且正文不能为空');
+  }
+  return opts.contentFile ? raw : String(raw).replace(/\\n/g, '\n');
+}
+
+/**
  * 发布微头条。
  * 参数:
- *   --content      微头条正文（必填）
+ *   --content      微头条正文（与 --content-file 二选一）
+ *   --content-file 从 UTF-8 文本文件读取微头条正文
  *   --images       图片路径，逗号分隔
  *   --topic        话题名称（不含 #）
  *   --first-publish 勾选"头条首发"
@@ -18,6 +38,7 @@ const LINE_END = process.platform === 'darwin' ? 'Meta+End' : 'Control+End';
  *   --draft        存草稿而非发布
  */
 export async function publishWeitoutiao(opts) {
+  const text = resolveWeitoutiaoContent(opts);
   const { context, page } = await launchBrowser(opts);
   try {
     await ensureLoggedIn(page);
@@ -60,8 +81,6 @@ export async function publishWeitoutiao(opts) {
       await sleep(300, 500);
     }
 
-    // 将字面量 \n 转换为真正的换行符
-    const text = opts.content.replace(/\\n/g, '\n');
     const paragraphs = text.split('\n');
     for (let i = 0; i < paragraphs.length; i++) {
       const para = paragraphs[i];

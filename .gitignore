@@ -22,3 +22,11 @@ cli/data/*.json
 # 审查副本（含未脱敏快照），不入库
 审查/
 审查.zip
+
+# 套件本地配置、运行时快照、下载素材与业务台账（不入库，仅模板入库）
+config.json
+snapshots/
+media/
+ledgers/
+__pycache__/
+*.pyc

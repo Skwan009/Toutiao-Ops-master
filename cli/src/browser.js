@@ -1,7 +1,16 @@
 import { chromium } from 'playwright-extra';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 import { join } from 'path';
-import { mkdirSync } from 'fs';
+import {
+  mkdirSync,
+  existsSync,
+  readdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+  unlinkSync,
+  closeSync,
+} from 'fs';
 import { BASE_DIR } from './paths.js';
 
 chromium.use(StealthPlugin());
@@ -19,6 +28,125 @@ const LAUNCH_ARGS = [
 
 // 账号名白名单，避免 --account 携带路径分隔符穿越出 BASE_DIR
 const ACCOUNT_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+// ── 进程级 Profile 并发锁（防多脚本同时操作同一账号导致 profile 冲突）──
+const ACTIVE_LOCKS = new Set();
+let lockCleanupRegistered = false;
+
+function registerLockCleanup() {
+  if (lockCleanupRegistered) return;
+  lockCleanupRegistered = true;
+  const cleanup = () => {
+    for (const lockFile of ACTIVE_LOCKS) {
+      try { unlinkSync(lockFile); } catch {}
+    }
+    ACTIVE_LOCKS.clear();
+  };
+  process.once('exit', cleanup);
+  process.once('SIGINT', () => { cleanup(); process.exit(130); });
+  process.once('SIGTERM', () => { cleanup(); process.exit(143); });
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e && e.code === 'EPERM';
+  }
+}
+
+/**
+ * 为指定账号获取独占浏览器锁；若同账号已有活跃实例，最多等待 waitTimeoutMs。
+ */
+export async function acquireProfileLock(account, { waitTimeoutMs = 30000, staleMs = 10 * 60 * 1000 } = {}) {
+  const accountDir = getAccountDir(account);
+  mkdirSync(accountDir, { recursive: true });
+  const lockFile = join(accountDir, '.browser.lock');
+  registerLockCleanup();
+
+  const deadline = Date.now() + waitTimeoutMs;
+  while (true) {
+    try {
+      const fd = openSync(lockFile, 'wx');
+      try {
+        writeFileSync(
+          fd,
+          JSON.stringify({ pid: process.pid, account: account || DEFAULT_ACCOUNT, createdAt: Date.now() }),
+          'utf8'
+        );
+      } finally {
+        closeSync(fd);
+      }
+      ACTIVE_LOCKS.add(lockFile);
+      return lockFile;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      let stale = false;
+      let holderPid = null;
+      try {
+        const info = JSON.parse(readFileSync(lockFile, 'utf8'));
+        holderPid = info?.pid;
+        const age = Date.now() - Number(info?.createdAt || 0);
+        if (!isPidAlive(holderPid) || age > staleMs) stale = true;
+      } catch {
+        stale = true;
+      }
+      if (stale) {
+        try { unlinkSync(lockFile); } catch {}
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `账号 "${account || DEFAULT_ACCOUNT}" 已有浏览器实例正在运行（PID ${holderPid}），请等待其完成后再串行执行`
+        );
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+}
+
+export function releaseProfileLock(lockFile) {
+  if (!lockFile) return;
+  ACTIVE_LOCKS.delete(lockFile);
+  try { unlinkSync(lockFile); } catch {}
+}
+
+/**
+ * 自动解析 Chromium 可执行文件路径（兼容 Windows / macOS / Linux）。
+ */
+export function resolveChromiumExecutablePath() {
+  if (process.env.CHROMIUM_EXECUTABLE_PATH && existsSync(process.env.CHROMIUM_EXECUTABLE_PATH)) {
+    return process.env.CHROMIUM_EXECUTABLE_PATH;
+  }
+  const searchDir = process.env.PLAYWRIGHT_BROWSERS_PATH || '';
+  if (searchDir && existsSync(searchDir)) {
+    try {
+      const dirs = readdirSync(searchDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name.startsWith('chromium-'))
+        .map((d) => d.name)
+        .sort()
+        .reverse();
+      const relCandidates =
+        process.platform === 'win32'
+          ? [join('chrome-win64', 'chrome.exe'), join('chrome-win', 'chrome.exe')]
+          : process.platform === 'darwin'
+          ? [
+              join('chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+              join('chrome-mac-arm64', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+            ]
+          : [join('chrome-linux', 'chrome')];
+      for (const dir of dirs) {
+        for (const rel of relCandidates) {
+          const candidate = join(searchDir, dir, rel);
+          if (existsSync(candidate)) return candidate;
+        }
+      }
+    } catch {}
+  }
+  return undefined;
+}
 
 /**
  * 获取指定账号的数据目录路径。
@@ -56,21 +184,33 @@ export function getScreenshotDir(account) {
  * @returns {{ context: BrowserContext, page: Page }}
  */
 export async function launchBrowser(opts = {}) {
+  const lockFile = await acquireProfileLock(opts.account);
   const userDataDir = getBrowserDataDir(opts.account);
   mkdirSync(userDataDir, { recursive: true });
 
   const headless = Boolean(opts.headless);
+  const executablePath = resolveChromiumExecutablePath();
 
-  const context = await chromium.launchPersistentContext(userDataDir, {
-    headless,
-    viewport: DEFAULT_VIEWPORT,
-    locale: 'zh-CN',
-    timezoneId: 'Asia/Shanghai',
-    args: LAUNCH_ARGS,
-    ignoreDefaultArgs: ['--enable-automation'],
-    permissions: [],
-    geolocation: undefined,
-  });
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      executablePath,
+      headless,
+      viewport: DEFAULT_VIEWPORT,
+      locale: 'zh-CN',
+      timezoneId: 'Asia/Shanghai',
+      args: LAUNCH_ARGS,
+      ignoreDefaultArgs: ['--enable-automation'],
+      permissions: [],
+      geolocation: undefined,
+    });
+  } catch (err) {
+    releaseProfileLock(lockFile);
+    throw err;
+  }
+
+  context._lockFile = lockFile;
+  context.on('close', () => releaseProfileLock(lockFile));
 
   // 位置/通知等权限已在 launchPersistentContext 用 permissions: [] 关闭，
   // 无需再调用 grantPermissions（实测其第 2 参数在本版 Playwright 是 origin 字符串，
@@ -86,7 +226,12 @@ export async function launchBrowser(opts = {}) {
  */
 export async function closeBrowser(context) {
   if (context) {
-    await context.close();
+    const lockFile = context._lockFile;
+    try {
+      await context.close();
+    } finally {
+      releaseProfileLock(lockFile);
+    }
   }
 }
 
